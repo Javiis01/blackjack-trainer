@@ -12,6 +12,23 @@
   const MAX_HANDS = 4;
   const MAX_SPOTS = 2; // manos iniciales simultáneas
   const BET_UNIT = 10; // unidad de apuesta para la sugerencia del conteo
+  const SIDE_STEPS = [0, 5, 10, 25, 50]; // importes que recorre el botón de cada apuesta lateral
+
+  // Apuestas laterales sobre las 2 primeras cartas de la primera mano (pagos habituales de casino, 6 mazos)
+  const PAIRS_PAY = { perfect: 25, colored: 12, mixed: 6 }; // Pares Perfectos (Perfect Pairs)
+  const ROYAL_PAY = { royal: 25, suited: 2.5 };             // Royal Match: K y Q del mismo palo / mismo palo
+  const SIDE_NAMES = { pairs: 'Pares perfectos', royal: 'Royal Match' };
+
+  function pairsKind(a, b) {
+    if (a.rank !== b.rank) return null;
+    if (a.suit === b.suit) return 'perfect';
+    return E.isRed(a) === E.isRed(b) ? 'colored' : 'mixed';
+  }
+  function royalKind(a, b) {
+    if (a.suit !== b.suit) return null;
+    const kq = (a.rank === 'K' && b.rank === 'Q') || (a.rank === 'Q' && b.rank === 'K');
+    return kq ? 'royal' : 'suited';
+  }
 
   function newStats() {
     return {
@@ -29,6 +46,8 @@
       this.lastBet = 0;
       this.spots = 1; // número de manos que se apuestan/juegan a la vez
       this.countAssist = false; // si true, el seguro se evalúa con el true count
+      this.stepDealer = false;  // si true, el dealer saca sus cartas de una en una (dealerStep)
+      this.side = { pairs: 0, royal: 0 }; // apuestas laterales (persisten entre rondas)
       if (saved) this.load(saved);
       this.resetRound();
     }
@@ -40,6 +59,8 @@
       this.active = 0;
       this.dealer = { cards: [], hidden: false };
       this.insuranceBet = 0;
+      this.sideResults = []; // resultado de las apuestas laterales de la ronda
+      this.sidePayout = 0;
       this.wagered = 0;
       this.feedback = null;
       this.roundSummary = null;
@@ -49,23 +70,27 @@
     }
 
     serialize() {
-      return { bankroll: this.bankroll, stats: this.stats, lastBet: this.lastBet, spots: this.spots };
+      return { bankroll: this.bankroll, stats: this.stats, lastBet: this.lastBet, spots: this.spots, side: this.side };
     }
     load(s) {
       if (typeof s.bankroll === 'number') this.bankroll = s.bankroll;
       if (s.stats) this.stats = Object.assign(newStats(), s.stats);
       if (typeof s.lastBet === 'number') this.lastBet = s.lastBet;
       if (s.spots === 1 || s.spots === 2) this.spots = s.spots;
+      if (s.side && SIDE_STEPS.indexOf(s.side.pairs) !== -1 && SIDE_STEPS.indexOf(s.side.royal) !== -1) this.side = { pairs: s.side.pairs, royal: s.side.royal };
       if (this.bankroll < MIN_BET * this.spots) this.spots = 1;
+      if (this.bankroll < this.sideTotal + MIN_BET * this.spots) this.side = { pairs: 0, royal: 0 };
     }
     rebuy() { // nueva banca sin borrar estadísticas
       if (this.phase !== 'betting' || this.bankroll >= MIN_BET) return false;
       this.bankroll = START_BANK;
       this.bet = 0;
+      this.side = { pairs: 0, royal: 0 };
       return true;
     }
     resetAll() {
       this.bankroll = START_BANK;
+      this.side = { pairs: 0, royal: 0 };
       this.stats = newStats();
       this.lastBet = 0;
       this.shoe.shuffle();
@@ -73,27 +98,42 @@
     }
 
     /* ---------- Apuestas ---------- */
+    get sideTotal() { return this.side.pairs + this.side.royal; }
+    setSide(kind, amount) { // apuesta lateral: importe fijo de SIDE_STEPS, solo antes de repartir
+      if (this.phase !== 'betting' || !(kind in this.side) || SIDE_STEPS.indexOf(amount) === -1) return false;
+      if (amount - this.side[kind] + this.sideTotal + this.bet * this.spots > this.bankroll) return false;
+      this.side[kind] = amount;
+      return true;
+    }
+    cycleSide(kind) { // 0 → 5 → 10 → 25 → 50 → 0 (salta lo que no alcance la banca)
+      if (this.phase !== 'betting' || !(kind in this.side)) return false;
+      const i = SIDE_STEPS.indexOf(this.side[kind]);
+      for (let k = 1; k <= SIDE_STEPS.length; k++) {
+        if (this.setSide(kind, SIDE_STEPS[(i + k) % SIDE_STEPS.length])) return true;
+      }
+      return false;
+    }
     setSpots(n) { // 1 o 2 manos simultáneas; la apuesta es por mano
-      if (this.phase !== 'betting' || n < 1 || n > MAX_SPOTS || this.bankroll < MIN_BET * n) return false;
+      if (this.phase !== 'betting' || n < 1 || n > MAX_SPOTS || this.bankroll < MIN_BET * n + this.sideTotal) return false;
       this.spots = n;
-      if (this.bet * n > this.bankroll) this.bet = 0;
+      if (this.bet * n + this.sideTotal > this.bankroll) this.bet = 0;
       return true;
     }
     addChip(v) {
       if (this.phase !== 'betting') return false;
-      if ((this.bet + v) * this.spots > this.bankroll || this.bet + v > MAX_BET) return false;
+      if ((this.bet + v) * this.spots + this.sideTotal > this.bankroll || this.bet + v > MAX_BET) return false;
       this.bet += v;
       return true;
     }
     clearBet() { if (this.phase === 'betting') this.bet = 0; }
     setBet(v) {
-      if (this.phase !== 'betting' || v < MIN_BET || v > MAX_BET || v * this.spots > this.bankroll) return false;
+      if (this.phase !== 'betting' || v < MIN_BET || v > MAX_BET || v * this.spots + this.sideTotal > this.bankroll) return false;
       this.bet = v;
       return true;
     }
     rebet() {
       if (this.phase !== 'betting') return false;
-      if (this.lastBet >= MIN_BET && this.lastBet * this.spots <= this.bankroll) { this.bet = this.lastBet; return true; }
+      if (this.lastBet >= MIN_BET && this.lastBet * this.spots + this.sideTotal <= this.bankroll) { this.bet = this.lastBet; return true; }
       return false;
     }
 
@@ -121,7 +161,7 @@
     countAdvice() { return S.countAdvice(this.trueCount); }
     suggestedBet() { // apuesta por mano según el true count, ajustada a la banca
       const units = this.countAdvice().units;
-      const max = Math.min(MAX_BET, Math.floor(this.bankroll / this.spots / MIN_BET) * MIN_BET);
+      const max = Math.min(MAX_BET, Math.floor(Math.max(0, this.bankroll - this.sideTotal) / this.spots / MIN_BET) * MIN_BET);
       return { units, amount: Math.max(MIN_BET, Math.min(units * BET_UNIT, max)) };
     }
     checkCount(guess) { // modo práctica: el jugador dice el running count
@@ -134,15 +174,15 @@
     /* ---------- Reparto ---------- */
     deal() {
       if (this.phase !== 'betting') return false;
-      if (this.bet < MIN_BET || this.bet * this.spots > this.bankroll) return false;
+      if (this.bet < MIN_BET || this.bet * this.spots + this.sideTotal > this.bankroll) return false;
       const bet = this.bet;
       this.resetRound();
       this.bet = bet;
       if (this.shoe.needsShuffle()) { this.shoe.shuffle(); this.shuffled = true; }
       this.startCount = this.shoe.runningCount;
-      this.bankroll -= bet * this.spots;
+      this.bankroll -= bet * this.spots + this.sideTotal;
       this.lastBet = bet;
-      this.wagered = bet * this.spots;
+      this.wagered = bet * this.spots + this.sideTotal;
       this.hands = [];
       for (let i = 0; i < this.spots; i++) {
         this.hands.push({ cards: [], bet, doubled: false, fromSplit: false, aces: false, done: false, surrendered: false, result: null, payout: 0 });
@@ -153,9 +193,27 @@
       this.dealer.cards.push(this.shoe.draw()); // carta oculta (aún no se cuenta)
       this.dealer.hidden = true;
       this.hands.forEach((h) => { h.natural = Game.total(h.cards).total === 21; });
+      this.resolveSideBets();
       if (this.upValue === 1) this.phase = 'insurance';
       else this.resolveInitial();
       return true;
+    }
+
+    // Las apuestas laterales se pagan en cuanto se reparten las 2 primeras cartas de la mano 1
+    resolveSideBets() {
+      const [a, b] = this.hands[0].cards;
+      const defs = [
+        ['pairs', pairsKind(a, b), PAIRS_PAY, { perfect: 'Par perfecto', colored: 'Par del mismo color', mixed: 'Par de distinto color' }],
+        ['royal', royalKind(a, b), ROYAL_PAY, { royal: 'Rey y Reina del mismo palo', suited: 'Mismo palo' }]
+      ];
+      for (const [kind, hit, pay, names] of defs) {
+        const stake = this.side[kind];
+        if (!stake) continue;
+        const win = hit ? stake * (pay[hit] + 1) : 0; // devuelve la apuesta + premio
+        this.bankroll += win;
+        this.sidePayout += win;
+        this.sideResults.push({ kind, name: SIDE_NAMES[kind], stake, hit, label: hit ? names[hit] : null, odds: hit ? pay[hit] : 0, win, net: win - stake });
+      }
     }
 
     get insuranceCost() { return this.hands.reduce((s, h) => s + h.bet, 0) / 2; }
@@ -304,15 +362,26 @@
     dealerTurn() {
       this.phase = 'dealer';
       this.revealHole();
-      const live = this.hands.some(h => !h.surrendered && !h.natural && !Game.total(h.cards).bust);
-      if (live) {
-        for (;;) {
-          const t = Game.total(this.dealer.cards);
-          if (t.total > 17 || (t.total === 17 && !t.soft)) break; // H17: pide en soft 17
-          this.dealer.cards.push(this.drawVisible());
-        }
-      }
-      this.settle();
+      this.dealerLive = this.hands.some(h => !h.surrendered && !h.natural && !Game.total(h.cards).bust);
+      if (!this.stepDealer) { while (this.dealerNeedsCard()) this.dealer.cards.push(this.drawVisible()); this.settle(); }
+      else if (!this.dealerNeedsCard()) this.settle();
+    }
+    dealerNeedsCard() {
+      if (!this.dealerLive) return false;
+      const t = Game.total(this.dealer.cards);
+      return !(t.total > 17 || (t.total === 17 && !t.soft)); // H17: pide en soft 17
+    }
+    // Modo paso a paso: saca UNA carta del dealer; al terminar liquida la ronda
+    dealerStep() {
+      if (this.phase !== 'dealer') return false;
+      if (this.dealerNeedsCard()) this.dealer.cards.push(this.drawVisible());
+      if (!this.dealerNeedsCard()) this.settle();
+      return true;
+    }
+    dealerFinish() { // saca todas las cartas restantes de golpe
+      if (this.phase !== 'dealer') return false;
+      while (this.phase === 'dealer') this.dealerStep();
+      return true;
     }
 
     /* ---------- Pagos ---------- */
@@ -343,7 +412,7 @@
       if (this.insuranceBet > 0 && dealerBJ) insuranceWin = this.insuranceBet * 3;
       payout += insuranceWin;
       this.bankroll += payout;
-      const net = payout - this.wagered;
+      const net = payout + this.sidePayout - this.wagered; // las laterales ya se acreditaron al repartir
       const st = this.stats;
       st.rounds++; st.wins += wins; st.losses += losses; st.pushes += pushes; st.blackjacks += bjs;
       st.net += net; st.wagered += this.wagered;
@@ -362,7 +431,7 @@
     }
   }
 
-  const api = { Game, MIN_BET, MAX_BET, START_BANK, EPS, MAX_HANDS, MAX_SPOTS, BET_UNIT };
+  const api = { Game, MIN_BET, MAX_BET, START_BANK, EPS, MAX_HANDS, MAX_SPOTS, BET_UNIT, SIDE_STEPS, PAIRS_PAY, ROYAL_PAY, SIDE_NAMES };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GameModule = api;
 })(typeof window !== 'undefined' ? window : globalThis);

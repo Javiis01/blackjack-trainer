@@ -9,7 +9,7 @@
   const KEY = 'bj-trainer-v1';
   const $ = (id) => document.getElementById(id);
 
-  let prefs = { practice: false, countMode: 'off' }; // countMode: off | learn | quiz
+  let prefs = { practice: false, countMode: 'off', hideDealer: false }; // countMode: off | learn | quiz
   let revealed = false; // modo práctica: consejo mostrado para la decisión actual
   let quiz = null;      // modo practicar conteo: { round, guess, ok } de la última respuesta
   let wentBroke = false; // la burla solo sale al quebrar jugando, no al abrir con una banca vacía guardada
@@ -65,8 +65,14 @@
     let html = '';
     d.cards.forEach((c, i) => { html += (i === 1 && d.hidden) ? backHTML() : cardHTML(c); });
     $('dealerCards').innerHTML = html;
+    // Práctica de suma: con la casilla activa el total del dealer se oculta mientras saca cartas
+    const hideTotal = prefs.hideDealer && game.phase === 'dealer';
     $('dealerTotal').textContent = d.cards.length === 0 ? '' :
+      hideTotal ? '?' :
       d.hidden ? (game.upValue === 1 ? 'A' : game.upValue) : totalLabel(d.cards);
+    $('sideResults').innerHTML = game.sideResults.map((r) =>
+      '<span class="badge ' + (r.win > 0 ? 'win' : 'lose') + '">' + r.name + ': ' +
+      (r.hit ? esc(r.label) + ' (' + r.odds + ':1) +' + money(r.net) : 'sin premio −' + money(r.stake)) + '</span>').join('');
 
     const labels = { win: 'Gana', lose: 'Pierde', push: 'Empate', blackjack: 'Blackjack 3:2', surrender: 'Rendida' };
     $('hands').innerHTML = game.hands.map((h, i) => {
@@ -89,6 +95,11 @@
     if (g.phase === 'insurance') return 'El dealer muestra un As. ¿Quieres seguro?' + shuf;
     if (g.phase === 'player' && g.current.aces && g.current.cards.length === 1) return 'Mano ' + (g.active + 1) + ' de ' + g.hands.length + ' (As dividido): doblar o recibir tu única carta' + shuf;
     if (g.phase === 'player') return (g.hands.length > 1 ? 'Juegas la mano ' + (g.active + 1) + ' de ' + g.hands.length : 'Tu turno') + shuf;
+    if (g.phase === 'dealer') {
+      const t = Game.total(g.dealer.cards);
+      return 'Turno del dealer: ' + (g.dealerNeedsCard() ? 'suma sus cartas y pulsa «Siguiente carta».' : 'no pide más; pulsa para ver el resultado.') +
+        (prefs.hideDealer ? '' : ' Lleva ' + totalLabel(g.dealer.cards) + '.') + (t.soft ? ' (suave: pide en 17 suave)' : '');
+    }
     if (g.phase === 'settled') {
       const r = g.roundSummary;
       let t = r.net > 0 ? 'Ganas ' + money(r.net) : r.net < 0 ? 'Pierdes ' + money(-r.net) : 'Empate (sin ganancia)';
@@ -123,12 +134,15 @@
       html += '<button data-action="reset-all">Reiniciar todo (banca + estadísticas)</button>';
     } else if (g.phase === 'betting') {
       [5, 25, 100, 500].forEach((v) => {
-        html += '<button class="chip" data-action="chip" data-v="' + v + '"' + ((g.bet + v) * g.spots > g.bankroll ? ' disabled' : '') + '>' + v + '</button>';
+        html += '<button class="chip" data-action="chip" data-v="' + v + '"' + ((g.bet + v) * g.spots + g.sideTotal > g.bankroll ? ' disabled' : '') + '>' + v + '</button>';
+      });
+      [['pairs', 'Pares'], ['royal', 'Royal']].forEach(([k, name]) => {
+        html += '<button data-action="side-' + k + '"' + (g.side[k] ? ' class="rec"' : '') + ' title="Apuesta lateral">' + name + ' ' + money(g.side[k]) + '</button>';
       });
       html += '<button data-action="spots-1"' + (g.spots === 1 ? ' class="rec"' : '') + '>1 mano</button>';
-      html += '<button data-action="spots-2"' + (g.spots === 2 ? ' class="rec"' : '') + (g.bankroll < MIN_BET * 2 ? ' disabled' : '') + '>2 manos</button>';
+      html += '<button data-action="spots-2"' + (g.spots === 2 ? ' class="rec"' : '') + (g.bankroll < MIN_BET * 2 + g.sideTotal ? ' disabled' : '') + '>2 manos</button>';
       html += btn('clear', 'Borrar', '', g.bet > 0);
-      html += btn('rebet', 'Repetir apuesta', '', g.lastBet >= MIN_BET && g.lastBet * g.spots <= g.bankroll);
+      html += btn('rebet', 'Repetir apuesta', '', g.lastBet >= MIN_BET && g.lastBet * g.spots + g.sideTotal <= g.bankroll);
       html += '<button class="primary" data-action="deal"' + (g.bet >= MIN_BET ? '' : ' disabled') + '>Repartir<span class="key">[Enter]</span></button>';
     } else if (g.phase === 'insurance') {
       const adv = g.insuranceDecision();
@@ -143,6 +157,9 @@
       html += btn('double', 'Doblar', 'D', ok('double'), rec('double'));
       html += btn('split', 'Dividir', 'P', ok('split'), rec('split'));
       html += btn('surrender', 'Rendirse', 'R', ok('surrender'), rec('surrender'));
+    } else if (g.phase === 'dealer') {
+      html += '<button class="primary" data-action="dealer-step">' + (g.dealerNeedsCard() ? 'Siguiente carta' : 'Ver resultado') + '<span class="key">[Espacio]</span></button>';
+      html += btn('dealer-all', 'Mostrar todas', 'A', g.dealerNeedsCard());
     } else if (g.phase === 'settled') {
       html += '<button class="primary" data-action="next">Nueva ronda<span class="key">[Enter]</span></button>';
     }
@@ -364,6 +381,8 @@
   /* ---------- Render general ---------- */
   function render() {
     game.countAssist = prefs.countMode !== 'off';
+    game.stepDealer = true;
+    $('optHideDealer').checked = prefs.hideDealer;
     $('optPractice').checked = prefs.practice;
     document.querySelectorAll('#countMode button').forEach((b) => {
       b.classList.toggle('on', b.dataset.action === 'count-' + prefs.countMode);
@@ -392,6 +411,10 @@
       case 'ins-yes': g.takeInsurance(true); revealed = false; break;
       case 'ins-no': g.takeInsurance(false); revealed = false; break;
       case 'deal': g.deal(); revealed = false; break;
+      case 'dealer-step': g.dealerStep(); break;
+      case 'dealer-all': g.dealerFinish(); break;
+      case 'side-pairs': g.cycleSide('pairs'); break;
+      case 'side-royal': g.cycleSide('royal'); break;
       case 'next': g.nextRound(); g.rebet(); wentBroke = g.bankroll < MIN_BET; break;
       case 'rebuy': g.rebuy(); break;
       case 'spots-1': g.setSpots(1); break;
@@ -429,6 +452,12 @@
       e.preventDefault();
       if (g.phase === 'betting') { if (g.bet === 0) g.rebet(); if (g.bet >= MIN_BET) doAction('deal'); else render(); }
       else if (g.phase === 'settled') doAction('next');
+      else if (g.phase === 'dealer') doAction('dealer-step');
+      return;
+    }
+    if (g.phase === 'dealer') {
+      if (k === ' ' || k === 'enter') { e.preventDefault(); doAction('dealer-step'); }
+      else if (k === 'a') doAction('dealer-all');
       return;
     }
     if (g.phase === 'insurance') { if (k === 'y') doAction('ins-yes'); else if (k === 'n') doAction('ins-no'); return; }
@@ -447,6 +476,7 @@
     render();
   });
 
+  $('optHideDealer').addEventListener('change', (e) => { prefs.hideDealer = e.target.checked; render(); });
   $('optPractice').addEventListener('change', (e) => { prefs.practice = e.target.checked; revealed = false; render(); });
 
   /* ---------- Tooltips ---------- */

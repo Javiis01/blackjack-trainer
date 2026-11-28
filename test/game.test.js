@@ -132,5 +132,53 @@ if (t.phase !== 'settled' || t.bankroll !== 1300) { fails++; console.log('split 
   if (x.suggestedBet().amount !== 30) { fails++; console.log('conteo: sugerencia sobre la banca', x.suggestedBet()); }
 }
 
+// Dealer paso a paso: una carta por llamada y liquida al terminar
+{
+  const x = new Game();
+  x.stepDealer = true; x.bankroll = 1000; x.bet = 0; x.addChip(100);
+  const mk = (s) => s.map(r => ({ rank: r, suit: '♠' }));
+  x.shoe.cards = mk(['10', '5', '9', '6', '3', '4']).reverse(); // dealer 5+6=11, luego 3 (14), 4 (18)
+  x.shoe.cards.unshift(...Array(200).fill(0).map(() => ({ rank: '2', suit: '♠' })));
+  x.deal();
+  x.act('stand');
+  if (x.phase !== 'dealer' || x.dealer.cards.length !== 2) { fails++; console.log('paso a paso: debe esperar', x.phase, x.dealer.cards.length); }
+  x.dealerStep();
+  if (x.phase !== 'dealer' || x.dealer.cards.length !== 3) { fails++; console.log('paso a paso: 1 carta por paso', x.dealer.cards.length); }
+  x.dealerStep();
+  if (x.phase !== 'settled' || x.dealer.cards.length !== 4 || x.hands[0].result !== 'win' || x.bankroll !== 1100) { fails++; console.log('paso a paso: cierre mal', x.phase, x.bankroll); }
+}
+
+// Apuestas laterales: Pares perfectos y Royal Match
+function sideRound(cards, suits, side) {
+  const x = new Game();
+  x.bankroll = 1000; x.side = side; x.bet = 0; x.addChip(100);
+  const c = (r, su) => ({ rank: r, suit: su });
+  // orden: mano1, dealer up, mano1, dealer oculta
+  x.shoe.cards = [c(cards[0], suits[0]), c('9', '♠'), c(cards[1], suits[1]), c('7', '♠')].reverse();
+  x.shoe.cards.unshift(...Array(200).fill(0).map(() => ({ rank: '2', suit: '♠' })));
+  x.deal();
+  return x;
+}
+let sd = sideRound(['8', '8'], ['♠', '♠'], { pairs: 10, royal: 0 });
+if (sd.sideResults[0].hit !== 'perfect' || sd.bankroll !== 1000 - 100 - 10 + 10 * 26) { fails++; console.log('par perfecto mal', sd.bankroll); }
+sd = sideRound(['8', '8'], ['♥', '♦'], { pairs: 10, royal: 0 });
+if (sd.sideResults[0].hit !== 'colored' || sd.bankroll !== 1000 - 110 + 130) { fails++; console.log('par color mal', sd.bankroll); }
+sd = sideRound(['8', '8'], ['♥', '♠'], { pairs: 10, royal: 0 });
+if (sd.sideResults[0].hit !== 'mixed' || sd.bankroll !== 1000 - 110 + 70) { fails++; console.log('par mixto mal', sd.bankroll); }
+sd = sideRound(['K', 'Q'], ['♥', '♥'], { pairs: 0, royal: 10 });
+if (sd.sideResults[0].hit !== 'royal' || sd.bankroll !== 1000 - 110 + 260) { fails++; console.log('royal mal', sd.bankroll); }
+sd = sideRound(['5', '9'], ['♣', '♣'], { pairs: 0, royal: 10 });
+if (sd.sideResults[0].hit !== 'suited' || sd.bankroll !== 1000 - 110 + 35) { fails++; console.log('mismo palo mal', sd.bankroll); }
+sd = sideRound(['5', '9'], ['♣', '♦'], { pairs: 10, royal: 10 });
+if (sd.sideResults.length !== 2 || sd.sideResults.some(r => r.hit) || sd.bankroll !== 1000 - 120) { fails++; console.log('laterales perdidas mal', sd.bankroll); }
+sd.act('stand');
+if (Math.abs(sd.roundSummary.net - (sd.bankroll - 1000)) > 1e-9) { fails++; console.log('net con laterales inconsistente', sd.roundSummary.net, sd.bankroll); }
+{
+  const x = new Game(); x.bankroll = 100;
+  x.setSide('pairs', 50); x.bet = 0;
+  if (x.addChip(100) || x.addChip(25) !== true || x.bet !== 25) { fails++; console.log('límite de banca con laterales mal'); }
+  if (x.setSide('royal', 50)) { fails++; console.log('lateral no debe exceder la banca'); }
+}
+
 console.log(fails === 0 ? 'OK' : fails + ' fallo(s)');
 process.exit(fails === 0 ? 0 : 1);

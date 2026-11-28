@@ -235,3 +235,7 @@ table.chart caption { text-align: left; font-weight: 700; padding-bottom: 4px; }
 .tooltip p { margin: 0 0 6px; }
 .tooltip p:last-child { margin: 0; }
 .total:empty { display: none; }
+
+/* Apuestas laterales y dealer paso a paso */
+.side-results { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin: 6px 0; }
+.area-title .chk { margin-left: 12px; font-size: .75rem; font-weight: 400; }
