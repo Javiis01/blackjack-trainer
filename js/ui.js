@@ -97,7 +97,7 @@
     if (g.phase === 'player') return (g.hands.length > 1 ? 'Juegas la mano ' + (g.active + 1) + ' de ' + g.hands.length : 'Tu turno') + shuf;
     if (g.phase === 'dealer') {
       const t = Game.total(g.dealer.cards);
-      return 'Turno del dealer: ' + (g.dealerNeedsCard() ? 'suma sus cartas y pulsa «Siguiente carta».' : 'no pide más; pulsa para ver el resultado.') +
+      return 'Turno del dealer: ' + (g.dealerNeedsCard() ? 'suma sus cartas; saca una carta cada segundo.' : 'no pide más.') +
         (prefs.hideDealer ? '' : ' Lleva ' + totalLabel(g.dealer.cards) + '.') + (t.soft ? ' (suave: pide en 17 suave)' : '');
     }
     if (g.phase === 'settled') {
@@ -158,7 +158,7 @@
       html += btn('split', 'Dividir', 'P', ok('split'), rec('split'));
       html += btn('surrender', 'Rendirse', 'R', ok('surrender'), rec('surrender'));
     } else if (g.phase === 'dealer') {
-      html += '<button class="primary" data-action="dealer-step">' + (g.dealerNeedsCard() ? 'Siguiente carta' : 'Ver resultado') + '<span class="key">[Espacio]</span></button>';
+      html += '<button class="primary" data-action="dealer-step">' + (g.dealerNeedsCard() ? 'Adelantar carta' : 'Ver resultado') + '<span class="key">[Espacio]</span></button>';
       html += btn('dealer-all', 'Mostrar todas', 'A', g.dealerNeedsCard());
     } else if (g.phase === 'settled') {
       html += '<button class="primary" data-action="next">Nueva ronda<span class="key">[Enter]</span></button>';
@@ -379,6 +379,8 @@
   }
 
   /* ---------- Render general ---------- */
+  const DEALER_DELAY_MS = 1000;
+  let dealerTimer = null;
   function render() {
     game.countAssist = prefs.countMode !== 'off';
     game.stepDealer = true;
@@ -399,6 +401,11 @@
     const guess = $('countGuess');
     if (guess) guess.focus({ preventScroll: true }); // escribir y Enter para comprobar
     save();
+    clearTimeout(dealerTimer);
+    dealerTimer = null;
+    if (game.phase === 'dealer') { // el dealer saca una carta por segundo
+      dealerTimer = setTimeout(() => { dealerTimer = null; if (game.phase === 'dealer') doAction('dealer-step'); }, DEALER_DELAY_MS);
+    }
   }
 
   /* ---------- Acciones ---------- */
